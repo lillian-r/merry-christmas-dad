@@ -1,0 +1,132 @@
+---
+title: "dad christmas project"
+author: "Lillian Regal"
+date: "2026-11-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(lubridate)
+library(tidytext)
+library(scales)
+library(sentimentr)
+```
+
+```{r}
+date_pattern <- "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M"
+
+tibble(read_lines("+12032152100_copy.txt")) |> 
+  rename(message = 'read_lines(\"+12032152100_copy.txt\")') |> 
+  mutate(date = str_detect(message, date_pattern),
+         message_id = cumsum(date)) |> 
+  group_by(message_id) |> 
+  mutate(line_id = row_number()) |> 
+  ungroup()-> message_data
+
+message_data |> 
+  pivot_wider(names_from = date, values_from = message) |> 
+  rename('date' = `TRUE`,
+         'message' = `FALSE`)-> message_data_wide
+
+message_data_wide |> 
+  mutate(read_time = case_when(
+    str_detect(date, "Read by you after") ~ str_split_i(date, "\\(", i=2),
+    TRUE ~ NA),
+    date = str_match(date, "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M") |> 
+      mdy_hms(),
+    read_time = str_split_i(read_time, "after", 2) |> 
+      str_remove("\\)") |> 
+      as.period()) ->  message_data_wide
+  
+message_data_wide |> 
+  group_by(message_id) |> 
+  mutate(date = nth(date, 1),
+         author = nth(message, 2),
+         read_time = nth(read_time, 1)) |> 
+  filter_out(line_id == 1 | line_id == 2 | line_id == max(line_id)) |>
+  filter(cumsum(coalesce(str_detect(message, "Tapbacks:"), FALSE)) == 0) |> 
+  mutate(line_id = row_number()) |> 
+  filter_out(message == 'This message responded to an earlier message.') |> 
+  filter(cumsum(coalesce(str_detect(str_trim(message), "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M"), FALSE)) == 0) |> 
+  ungroup() -> message_data_wide
+```
+
+```{r}
+message_data_wide |> 
+  mutate(day = ymd(as_date(date))) |> 
+  group_by(day) |> 
+  mutate(message_count = length(unique(message_id))) |> 
+  ungroup()-> message_data_wide 
+
+message_data_wide |>
+  group_by(day) |> 
+  summarise(message_count = max(message_count)) |> 
+  arrange(day) |> 
+  ungroup() |> 
+  ggplot() +
+  geom_line(aes(x = day, y = message_count), color = 'black', alpha=0.5) +
+  geom_line(aes(x = day, y = zoo::rollmean(message_count, k=7, fill=NA))) +
+  geom_vline(xintercept = ymd("2026-03-20"), colour = "red") +
+  geom_vline(xintercept = ymd("2026-06-01"), colour = 'blue')
+```
+
+```{r}
+message_data_wide %>%
+  filter(author == "Me") |> 
+  unnest_tokens(word, message) %>%        # Splits text into lowercase words & removes punctuation
+  anti_join(stop_words, by = "word") %>% # Removes filler words (the, is, and, in, etc.)
+  count(word, sort = TRUE) -> lillian_word_counts
+
+message_data_wide |> 
+  filter(author != "Me") |> 
+  unnest_tokens(word, message) %>%        # Splits text into lowercase words & removes punctuation
+  anti_join(stop_words, by = "word") %>% # Removes filler words (the, is, and, in, etc.)
+  count(word, sort = TRUE) -> sam_word_counts
+
+full_join(lillian_word_counts, sam_word_counts, by = "word") |> 
+  rename("lillian_count" = n.x,
+         "sam_count" = n.y) |> 
+  mutate(lillian_count = replace_values(lillian_count, NA ~ 0),
+         sam_count = replace_values(sam_count, NA ~ 0), 
+         total_count = lillian_count + sam_count,
+         difference = abs(lillian_count - sam_count),
+         scaled_difference = difference/total_count) -> all_word_counts
+
+all_word_counts |> 
+  ggplot(aes(x= lillian_count, y = sam_count)) +
+  geom_point() +
+  geom_abline(slope = 1, intercept = 0) +
+  geom_smooth(method='lm') + 
+  scale_x_continuous(trans = scales::pseudo_log_trans(base = 10)) +
+  scale_y_continuous(trans = scales::pseudo_log_trans(base = 10))
+
+r.x <- lm(all_word_counts$lillian_count ~ all_word_counts$sam_count)
+r1 <- lm(all_word_counts$lillian_count ~ 1 + offset(all_word_counts$sam_count))
+res <- anova(r.x, r1)
+
+summary(res)
+```
+
+```{r}
+message_data_wide |> 
+  mutate(sentence = get_sentences(message)) |> 
+  unnest_longer(sentence) -> sentence_wide
+
+sentiment <- sentiment_by(sentence_wide$message, sentence_wide$message_id)
+
+left_join(message_data_wide, sentiment) |> 
+  rename("message_sentiment" = ave_sentiment) |> 
+  group_by(day) |> 
+  mutate("day_sentiment" = sum(message_sentiment) / n()) |> 
+  ungroup()-> message_data_wide
+
+ggplot(message_data_wide, aes(x = day, y = day_sentiment)) +
+  geom_col(color = 'black')
+```
+
