@@ -2,14 +2,13 @@
 title: "dad christmas project"
 author: "Lillian Regal"
 date: "2026-11-16"
-output: html_document
+output: pdf_document
 ---
 
+Hi Dad! Merry Christmas <3. Here is your Christmas present. 
 ```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
-```
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE)
 
-```{r}
 library(tidyverse)
 library(ggplot2)
 library(lubridate)
@@ -18,22 +17,33 @@ library(scales)
 library(sentimentr)
 ```
 
-```{r}
+
+## Data Cleaning
+
+I've been able to download all of our text messages! With some code, we can get them into a useable format.
+
+```{r data formatting}
+# set the pattern for what to recognize as a date
 date_pattern <- "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M"
 
+# read in data
 tibble(read_lines("+12032152100_copy.txt")) |> 
-  rename(message = 'read_lines(\"+12032152100_copy.txt\")') |> 
-  mutate(date = str_detect(message, date_pattern),
-         message_id = cumsum(date)) |> 
+  rename(message = 'read_lines(\"+12032152100_copy.txt\")') |> # rename column name from messy nonsense to 'message'
+  mutate(date = str_detect(message, date_pattern), # detect date
+         message_id = cumsum(date)) |> # create a message id
   group_by(message_id) |> 
   mutate(line_id = row_number()) |> 
+  # create a line id for each line of a message(including author, date, etc info)
+  # if you don't do this now, then each row is not uniquely indentified. bad!                 
   ungroup()-> message_data
 
+# pivot wider
 message_data |> 
-  pivot_wider(names_from = date, values_from = message) |> 
+  pivot_wider(names_from = date, values_from = message) |> # (each message line has its each row)
   rename('date' = `TRUE`,
          'message' = `FALSE`)-> message_data_wide
 
+# calculate date and read_time
 message_data_wide |> 
   mutate(read_time = case_when(
     str_detect(date, "Read by you after") ~ str_split_i(date, "\\(", i=2),
@@ -43,27 +53,38 @@ message_data_wide |>
     read_time = str_split_i(read_time, "after", 2) |> 
       str_remove("\\)") |> 
       as.period()) ->  message_data_wide
-  
+
+# final formatting 
 message_data_wide |> 
   group_by(message_id) |> 
-  mutate(date = nth(date, 1),
-         author = nth(message, 2),
-         read_time = nth(read_time, 1)) |> 
-  filter_out(line_id == 1 | line_id == 2 | line_id == max(line_id)) |>
-  filter(cumsum(coalesce(str_detect(message, "Tapbacks:"), FALSE)) == 0) |> 
-  mutate(line_id = row_number()) |> 
-  filter_out(message == 'This message responded to an earlier message.') |> 
-  filter(cumsum(coalesce(str_detect(str_trim(message), "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M"), FALSE)) == 0) |> 
+  mutate(date = nth(date, 1), # date column
+         author = nth(message, 2), # author column
+         read_time = nth(read_time, 1)) |> # read time column
+  filter_out(line_id == 1 | line_id == 2 | line_id == max(line_id)) |> # get rid of date/author rows
+  filter(cumsum(coalesce(str_detect(message, "Tapbacks:"), FALSE)) == 0) |> # no stickers sorry
+  mutate(line_id = row_number()) |> # ok now line id is each line of the actual message
+  filter_out(message == 'This message responded to an earlier message.') |> # i'm not tracking reply chains. sorry that's a lot
+  filter(cumsum(coalesce(str_detect(str_trim(message), "^[A-Z][a-z]{2}\\s+\\d{1,2},\\s+\\d{4}\\s+\\d{1,2}:\\d{2}:\\d{2}\\s+[AP]M"), FALSE)) == 0) |> #get rid of extra spaces
   ungroup() -> message_data_wide
+
+write_csv(message_data_wide, "message_data.csv") # write cleaned data as a csv file
 ```
 
-```{r}
+I've included the cleaned data as a csv file so that you can mess around with it, should you be so inclined. 
+
+## Daily Message Counts
+
+Let's look at how frequently we text each other.
+
+```{r message_counts}
+# count how many messages sent per day
 message_data_wide |> 
   mutate(day = ymd(as_date(date))) |> 
   group_by(day) |> 
   mutate(message_count = length(unique(message_id))) |> 
   ungroup()-> message_data_wide 
 
+# graph 7-day rolling average of daily message count
 message_data_wide |>
   group_by(day) |> 
   summarise(message_count = max(message_count)) |> 
@@ -73,22 +94,60 @@ message_data_wide |>
   geom_line(aes(x = day, y = message_count), color = 'black', alpha=0.5) +
   geom_line(aes(x = day, y = zoo::rollmean(message_count, k=7, fill=NA))) +
   geom_vline(xintercept = ymd("2026-03-20"), colour = "red") +
-  geom_vline(xintercept = ymd("2026-06-01"), colour = 'blue')
+  labs(
+    x = "Date",
+    y = "Number of Daily Messages",
+    title = "7 Day Rolling Average of Daily Text Messages",
+    subtitle = "The red line is March 20, 2026: The Dadenning"
+  )
+
 ```
 
+So you can see that after The Dadenning, there's a pretty significant uptick in messages.
+
 ```{r}
+message_data_wide |>
+  group_by(day, author) |> 
+  mutate(message_count = row_number()) |> 
+  summarise(message_count = max(message_count)) |> 
+  arrange(day) |> 
+  ungroup() |> 
+  #look . . . the data filtering is not perfect. I'm working on it. we filter out bad author values
+  filter(author == 'Me' | author == "Sam Leitermann-Long") |>
+  mutate(author = recode_values(author,
+    "Me" ~ "lillian_count",
+    "Sam Leitermann-Long" ~ "sam_count"
+  )) |> 
+  pivot_wider(names_from = "author", values_from = "message_count", values_fill = 0) |> 
+  ggplot() +
+  geom_line(aes(x = day, y = lillian_count - sam_count), alpha=0.5) +
+  geom_line(aes(x = day, y = zoo::rollmean(lillian_count - sam_count, k=7, fill=NA))) +
+  labs(
+    x = "Date",
+    y = "Difference in Number of Daily Messages",
+    title = "Surprising No One, Lillian Texts More Frequently on Average"
+  ) 
+```
+
+## Word Frequencies
+
+Let's look at how often we use each word.
+```{r word_frequencies}
+# get df of how often lillian uses each word
 message_data_wide %>%
   filter(author == "Me") |> 
   unnest_tokens(word, message) %>%        # Splits text into lowercase words & removes punctuation
   anti_join(stop_words, by = "word") %>% # Removes filler words (the, is, and, in, etc.)
   count(word, sort = TRUE) -> lillian_word_counts
 
+# get df of how often sam uses each word
 message_data_wide |> 
   filter(author != "Me") |> 
   unnest_tokens(word, message) %>%        # Splits text into lowercase words & removes punctuation
   anti_join(stop_words, by = "word") %>% # Removes filler words (the, is, and, in, etc.)
   count(word, sort = TRUE) -> sam_word_counts
 
+# full df of all word counts
 full_join(lillian_word_counts, sam_word_counts, by = "word") |> 
   rename("lillian_count" = n.x,
          "sam_count" = n.y) |> 
@@ -98,22 +157,43 @@ full_join(lillian_word_counts, sam_word_counts, by = "word") |>
          difference = abs(lillian_count - sam_count),
          scaled_difference = difference/total_count) -> all_word_counts
 
+# plot word counts
 all_word_counts |> 
   ggplot(aes(x= lillian_count, y = sam_count)) +
   geom_point() +
   geom_abline(slope = 1, intercept = 0) +
   geom_smooth(method='lm') + 
   scale_x_continuous(trans = scales::pseudo_log_trans(base = 10)) +
-  scale_y_continuous(trans = scales::pseudo_log_trans(base = 10))
-
-r.x <- lm(all_word_counts$lillian_count ~ all_word_counts$sam_count)
-r1 <- lm(all_word_counts$lillian_count ~ 1 + offset(all_word_counts$sam_count))
-res <- anova(r.x, r1)
-
-summary(res)
+  scale_y_continuous(trans = scales::pseudo_log_trans(base = 10)) +
+  labs(
+    x = "Log 10 Scale of Lillian's Word Frequencies",
+    y = "Log 10 Scale of Sam's Word Frequencies",
+    title = "Our Word Usage is Significantly Different"
+)
 ```
 
-```{r}
+```{r more word frequencies}
+#which words does Lillian use more?
+all_word_counts |> 
+  filter(lillian_count > sam_count) |> 
+  arrange(desc(difference)) |> 
+  head()
+
+# which words does Sam use more?
+all_word_counts |> 
+  filter(lillian_count < sam_count) |> 
+  arrange(desc(difference)) |> 
+  head()
+```
+
+So Lillian is more likely to say bc, people, yippee, time(likely because of ERP texts), and dad. Sam is more likely to say i'm, it's, kiddo, gonna, ocean, and honestly. 
+
+## Sentiment Analysis
+
+And now we'll experiment with some sentiment analysis.
+
+```{r sentiment_analysis}
+
 message_data_wide |> 
   mutate(sentence = get_sentences(message)) |> 
   unnest_longer(sentence) -> sentence_wide
@@ -126,7 +206,43 @@ left_join(message_data_wide, sentiment) |>
   mutate("day_sentiment" = sum(message_sentiment) / n()) |> 
   ungroup()-> message_data_wide
 
-ggplot(message_data_wide, aes(x = day, y = day_sentiment)) +
-  geom_col(color = 'black')
+ggplot(message_data_wide) +
+  geom_line(aes(x = day, y = day_sentiment), alpha=0.5) +
+  geom_line(aes(x = day, y = zoo::rollmean(day_sentiment, k=7, fill=NA)))+
+  geom_hline(yintercept = 0, color='red') +
+  labs(
+    x = "Date",
+    y = "Sentiment"
+  )
 ```
 
+We're pretty positive! Antidepressants work!
+
+```{r}
+message_data_wide |> 
+  group_by(day, author) |> 
+  summarise(day_sentiment = sum(message_sentiment) / n()) |> 
+  arrange(day) |> 
+  ungroup() |> 
+  filter(author == "Sam Leitermann-Long"| author == "Me") |> 
+  mutate(author = recode_values(author,
+    "Sam Leitermann-Long" ~ "sam_sentiment",
+    "Me" ~ "lillian_sentiment"
+  )) |> 
+  pivot_wider(names_from = "author", values_from = "day_sentiment", values_fill = 0) |> 
+  mutate(diff = lillian_sentiment - sam_sentiment) |> 
+  ggplot() +
+  geom_line(aes(x = day, y = diff), alpha=0.5) +
+  geom_line(aes(x = day, y = zoo::rollmean(diff, k=7, fill=NA))) +
+  geom_hline(yintercept = 0, color='red') +
+  labs(
+    x = "Date",
+    y = "Difference in Sentiment (Lillian - Sam)"
+  )
+```
+
+We used to have larger differences in sentiment, but now we're more similar. 
+
+Also, FYI, I don't know how trustworthy this is given the heavy amounts of sarcasm and inside jargon we tend to use.
+
+Ok that's all I have for right now, but I'm going to add more and finagle with it a bit. And you have everything you need to do your own analysis! I can continually update this with more recent text messages or add any ideas you have for analyses. Let me know if you have any ideas. Love love love and Merry Christmas.
